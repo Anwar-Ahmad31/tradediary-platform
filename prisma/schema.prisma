@@ -1,0 +1,353 @@
+// TradeDiary Database Schema
+// Phase 0/1 core tables, plus PsychologyEntry (Module 08's Psychology page).
+// Remaining Phase 2/3/5 tables (Goal, Subscription, materialized Analytics
+// views) will be added when those phases are designed.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// ENUMS
+// ---------------------------------------------------------------------------
+
+enum Plan {
+  FREE
+  PRO
+  TEAM
+}
+
+enum AssetClass {
+  FOREX
+  CRYPTO
+  STOCK
+  OPTIONS
+  FUTURES
+}
+
+enum Direction {
+  LONG
+  SHORT
+}
+
+enum TradeStatus {
+  OPEN
+  CLOSED
+}
+
+enum TradeSource {
+  MANUAL
+  IMPORTED
+}
+
+enum ImportStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum AttachmentType {
+  SCREENSHOT
+  CHART
+  DOCUMENT
+}
+
+enum TagType {
+  MISTAKE
+  LESSON
+  EMOTION
+  CUSTOM
+}
+
+// Common, pre-set trade setups — a constrained dropdown separate from the
+// freeform `notes` field, so setups are consistent and filterable/
+// analyzable later (e.g. "win rate by setup" in a future analytics module).
+// Keep this list in sync with lib/constants/trade-setups.ts.
+enum TradeSetup {
+  BREAKOUT
+  TREND_FOLLOWING
+  REVERSAL
+  SUPPORT_RESISTANCE
+  GAP_UP_DOWN
+  NEWS_EVENT
+  RANGE_BOUND
+  SCALP
+  OPTION_BUYING
+  OPTION_SELLING
+  OTHER
+}
+
+// ---------------------------------------------------------------------------
+// AUTH (Auth.js standard tables)
+// ---------------------------------------------------------------------------
+
+model User {
+  id               String   @id @default(uuid())
+  name             String
+  email            String   @unique
+  emailVerified    DateTime?
+  passwordHash     String?  // null for OAuth-only users
+  avatarUrl        String?
+  plan             Plan     @default(FREE)
+  // Stripe billing (Module 12). stripeCustomerId is created lazily on first
+  // checkout attempt, not at signup — most users never subscribe, so we
+  // avoid creating a Stripe Customer for every signup. stripeSubscriptionId/
+  // stripeCurrentPeriodEnd are kept in sync by the webhook handler
+  // (app/api/webhooks/stripe/route.ts), never written from a client request.
+  stripeCustomerId       String?   @unique
+  stripeSubscriptionId   String?   @unique
+  stripeCurrentPeriodEnd DateTime?
+  startingBalance  Decimal  @default(0) @db.Decimal(18, 2)
+  baseCurrency     String   @default("INR")
+  timezone         String   @default("UTC")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  accounts     AuthAccount[]   // OAuth provider links (Auth.js internal)
+  sessions     Session[]
+  trades       Trade[]
+  strategies   Strategy[]
+  tags         Tag[]
+  psychologyEntries PsychologyEntry[]
+  importBatches ImportBatch[]
+
+  @@map("users")
+}
+
+// Auth.js OAuth account-linking table (Google, etc.)
+// NOT the "trading account" concept - that was merged into User (single-profile MVP).
+model AuthAccount {
+  id                String  @id @default(uuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("auth_accounts")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// CORE JOURNAL
+// ---------------------------------------------------------------------------
+
+// Preset options for the trade form's "Trade Psychology" section — same
+// spirit as TradeSetup: a fixed dropdown instead of freeform text, so it's
+// actually usable for later "which mindset shows up most in my losses"
+// style analytics, not just a diary entry. Keep in sync with
+// lib/constants/trade-psychology.ts.
+enum PreTradeMindset {
+  CONFIDENT
+  CALM
+  ANXIOUS
+  FOMO
+  REVENGE
+  BORED
+  OVERCONFIDENT
+  TIRED
+  DISTRACTED
+}
+
+enum InTradeMindset {
+  FOLLOWED_PLAN
+  MOVED_STOP
+  EXITED_EARLY
+  EXITED_LATE
+  ADDED_TO_LOSER
+  HESITATED
+  OVERSIZED
+  STAYED_DISCIPLINED
+  PANICKED
+  DISTRACTED
+}
+
+enum TradeMistake {
+  NONE
+  NO_STOP_LOSS
+  IGNORED_STOP
+  OVERTRADED
+  CHASED_PRICE
+  AVERAGED_DOWN
+  IGNORED_PLAN
+  FOMO_ENTRY
+  REVENGE_TRADE
+  POOR_RR
+  OTHER
+}
+
+model Trade {
+  id             String      @id @default(uuid())
+  userId         String
+  assetClass     AssetClass
+  symbol         String
+  direction      Direction
+  entryPrice     Decimal     @db.Decimal(18, 8)
+  exitPrice      Decimal?    @db.Decimal(18, 8)
+  quantity       Decimal     @db.Decimal(18, 8)
+  entryTime      DateTime
+  exitTime       DateTime?
+  status         TradeStatus @default(OPEN)
+  pnl            Decimal?    @db.Decimal(18, 2)
+  fees           Decimal     @default(0) @db.Decimal(18, 2)
+  stopLoss       Decimal?    @db.Decimal(18, 8)
+  takeProfit     Decimal?    @db.Decimal(18, 8)
+  notes          String?     @db.Text
+  // Per-trade psychology (distinct from the daily PsychologyEntry journal,
+  // which is per-day, not per-trade) — captured right on the trade form so
+  // psychology is logged in the same flow as entry/exit, not a separate trip.
+  // Before/During/Mistake are fixed dropdowns (not freeform) so they're
+  // actually aggregable later; psychologyNotes is the freeform overflow for
+  // anything the presets don't capture.
+  preTradeMindset PreTradeMindset?
+  inTradeMindset  InTradeMindset?
+  primaryMistake  TradeMistake?
+  psychologyNotes String?          @db.Text
+  setup          TradeSetup? // pre-set setup picked on entry, separate from freeform `notes`
+  source         TradeSource @default(MANUAL)
+  importBatchId  String?
+  metadata       Json?       // asset-specific extra fields (e.g. options strike/expiry)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  importBatch  ImportBatch?      @relation(fields: [importBatchId], references: [id])
+  attachments  TradeAttachment[]
+  tags         TradeTag[]
+  strategyId   String?
+  strategy     Strategy?         @relation(fields: [strategyId], references: [id])
+
+  @@index([userId])
+  @@index([symbol])
+  @@index([entryTime])
+  @@index([assetClass])
+  @@index([setup])
+  @@map("trades")
+}
+
+model ImportBatch {
+  id            String       @id @default(uuid())
+  userId        String
+  fileName      String
+  brokerFormat  String?
+  totalRows     Int          @default(0)
+  successCount  Int          @default(0)
+  failedCount   Int          @default(0)
+  status        ImportStatus @default(PROCESSING)
+  createdAt     DateTime     @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades Trade[]
+
+  @@map("import_batches")
+}
+
+model TradeAttachment {
+  id                  String         @id @default(uuid())
+  tradeId             String
+  cloudinaryPublicId  String
+  url                 String
+  type                AttachmentType
+  createdAt           DateTime       @default(now())
+
+  trade Trade @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+
+  @@map("trade_attachments")
+}
+
+model Strategy {
+  id          String  @id @default(uuid())
+  userId      String
+  name        String
+  description String? @db.Text
+  rules       String? @db.Text
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades Trade[]
+
+  @@map("strategies")
+}
+
+// Daily trading-mindset journal, separate from per-trade notes/tags — one
+// entry per user per calendar day (mood/energy/sleep/discipline ratings +
+// freeform pre-market and end-of-day reflection). This is the
+// `PsychologyEntry` table CLAUDE.md flagged as "added when that module is
+// built" — Module 08's dedicated Psychology page.
+model PsychologyEntry {
+  id              String   @id @default(uuid())
+  userId          String
+  date            DateTime @db.Date
+  moodRating      Int // 1 (worst) - 5 (best)
+  energyLevel     Int // 1 (worst) - 5 (best)
+  disciplineScore Int // 1 (didn't follow rules) - 5 (followed rules fully)
+  sleepHours      Decimal? @db.Decimal(4, 1)
+  preMarketNotes  String?  @db.Text
+  reflection      String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId, date])
+  @@map("psychology_entries")
+}
+
+model Tag {
+  id     String  @id @default(uuid())
+  userId String
+  name   String
+  type   TagType @default(CUSTOM)
+  color  String  @default("#6366F1")
+
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades TradeTag[]
+
+  @@unique([userId, name])
+  @@map("tags")
+}
+
+model TradeTag {
+  tradeId String
+  tagId   String
+
+  trade Trade @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+  tag   Tag   @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([tradeId, tagId])
+  @@map("trade_tags")
+}

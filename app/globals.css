@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* TradeDiary Design Tokens
+   Dark mode is the default (trading platforms convention: TradingView, Binance).
+   Light mode available via .light class on <html>. */
+
+@layer base {
+  :root {
+    /* Dark mode (default) */
+    --background: 240 6% 4%;         /* #0A0A0B */
+    --surface: 240 4% 8%;            /* #141416 */
+    --surface-elevated: 240 4% 11%;  /* #1C1C1F */
+    --border: 240 3% 17%;            /* #2A2A2E */
+    --text-primary: 220 5% 96%;      /* #F5F5F6 */
+    --text-secondary: 240 3% 63%;    /* #9A9AA1 */
+    --primary: 239 84% 67%;          /* #6366F1 indigo */
+    --primary-foreground: 0 0% 100%;
+    --profit: 142 71% 45%;           /* #22C55E */
+    --loss: 0 84% 60%;               /* #EF4444 */
+    --warning: 38 92% 50%;           /* #F59E0B */
+  }
+
+  .light {
+    --background: 0 0% 100%;
+    --surface: 240 20% 98%;
+    --surface-elevated: 0 0% 100%;
+    --border: 240 6% 90%;
+    --text-primary: 240 6% 4%;
+    --text-secondary: 240 3% 42%;
+    --primary: 239 84% 67%;
+    --primary-foreground: 0 0% 100%;
+    --profit: 142 71% 40%;
+    --loss: 0 74% 50%;
+    --warning: 38 92% 45%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-text-primary;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  /* Numbers (prices, P&L) always use monospace for alignment in tables */
+  .font-numeric {
+    @apply font-mono tabular-nums;
+  }
+
+  /* Keyboard-focus visibility (Module 13 accessibility pass). Many custom
+     icon buttons throughout the app (tag/strategy/journal edit-delete
+     controls, etc.) are bare <button>s with only :hover states — without
+     this, a keyboard user tabbing through has no visible indication of
+     where focus is. One global rule covers all of them consistently,
+     rather than patching every component's className individually. */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+}
